@@ -3,77 +3,34 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
-import uuid
 
 import numpy as np
-import torch
-import torch.nn as nn
-from PIL import Image, ImageColor, ImageEnhance, ImageOps
-
 import streamlit as st
 import streamlit.components.v1 as components
+import torch
+import torch.nn as nn
+from PIL import Image, ImageEnhance, ImageOps
 
 APP_NAME = "ChromaLines"
-TAGLINE = "Your lines. Our colour."
+TAGLINE = ""
 MODEL_PATH = Path(__file__).parent / "ep26.pth"
 MODEL_INPUT_SIZE = 256
 
-PALETTE = {
-    "bg": "#fafaf8",
-    "charcoal": "#1c1c1e",
-    "sakura": "#f7c5d0",
-    "ink": "#1a1a1a",
-    "lavender": "#e8e4f0",
-}
-
-DEFAULT_HINT_COLORS = [
-    "#f7c5d0",
-    "#1a1a1a",
-    "#e8e4f0",
-    "#fafaf8",
-    "#1c1c1e",
-    "#d9c7e8",
-]
-
-CHROMA_PALETTE = [
-    ("Soft off-white", PALETTE["bg"]),
-    ("Deep charcoal", PALETTE["charcoal"]),
-    ("Sakura pink", PALETTE["sakura"]),
-    ("Ink black", PALETTE["ink"]),
-    ("Pale lavender", PALETTE["lavender"]),
-]
-
-CHROMA_HINT_COLORS = [
-    PALETTE["sakura"],
-    PALETTE["ink"],
-    PALETTE["lavender"],
-    PALETTE["bg"],
-    PALETTE["charcoal"],
-    "#d9c7e8",
-]
-
-st.set_page_config(page_title=APP_NAME, page_icon=":art:", layout="wide")
-
-
 def init_state() -> None:
     defaults = {
+        "page": "Studio",
         "gallery": [],
-        "history": [],
         "output_image": None,
         "output_bytes": None,
         "output_meta": None,
         "preprocess_applied": False,
         "preprocessed_image": None,
         "sketch_hash": None,
-        "ref_hash": None,
-        "hint_mode": True,
-        "processing_mode": "Auto",
-        "strength": 70,
         "output_size": 512,
-        "page": "Studio",
         "access_output": None,
         "access_output_remap": None,
     }
@@ -81,285 +38,162 @@ def init_state() -> None:
         if key not in st.session_state:
             st.session_state[key] = value
 
-
-def svg_data(svg: str) -> str:
-    return "data:image/svg+xml;utf8," + svg.replace("#", "%23").replace("\n", "")
-
-
 def apply_theme() -> None:
-    brush_svg = svg_data(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' "
-        "fill='none' stroke='#1c1c1e' stroke-width='1.4' stroke-linecap='round' "
-        "stroke-linejoin='round'><path d='M2 12 L9 3 L14 8'/>"
-        "<path d='M3 13 L7 13'/></svg>"
-    )
-    gallery_svg = svg_data(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' "
-        "fill='none' stroke='#1c1c1e' stroke-width='1.2'><rect x='2' y='3' width='12' "
-        "height='10' rx='1.5'/><rect x='4' y='5' width='3.5' height='3.5'/>"
-        "<rect x='8.5' y='7.5' width='3.5' height='3.5'/></svg>"
-    )
-    access_svg = svg_data(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' "
-        "fill='none' stroke='#1c1c1e' stroke-width='1.2' stroke-linecap='round'>"
-        "<circle cx='8' cy='4' r='2.5'/><path d='M8 7.5 L8 14'/>"
-        "<path d='M4 9 L12 9'/></svg>"
-    )
-    guide_svg = svg_data(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' "
-        "fill='none' stroke='#1c1c1e' stroke-width='1.2' stroke-linejoin='round'>"
-        "<path d='M3 3 H11 A2 2 0 0 1 13 5 V13 H5 A2 2 0 0 0 3 15 Z'/>"
-        "<path d='M5 3 V12'/></svg>"
-    )
-
-    css = f"""
+    css = """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=Noto+Serif+JP:wght@500;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;700&display=swap');
 
-    :root {{
-        --bg: {PALETTE['bg']};
-        --charcoal: {PALETTE['charcoal']};
-        --sakura: {PALETTE['sakura']};
-        --ink: {PALETTE['ink']};
-        --lavender: {PALETTE['lavender']};
-    }}
+    :root {
+        --text-main: #0f172a;
+        --text-soft: #475569;
+        --brand-a: #8b5cf6;
+        --brand-b: #06b6d4;
+        --brand-c: #ec4899;
+        --glass: rgba(255, 255, 255, 0.68);
+        --glass-border: rgba(255, 255, 255, 0.72);
+        --surface: rgba(255, 255, 255, 0.62);
+        --radius: 18px;
+    }
 
-    .stApp {{
-        background: var(--bg);
-        color: var(--charcoal);
+    .stApp {
+        background:
+            radial-gradient(circle at 10% 10%, rgba(139, 92, 246, 0.20), transparent 40%),
+            radial-gradient(circle at 90% 20%, rgba(6, 182, 212, 0.20), transparent 42%),
+            radial-gradient(circle at 60% 80%, rgba(236, 72, 153, 0.18), transparent 44%),
+            #f8fafc;
+        color: var(--text-main);
         font-family: 'Inter', sans-serif;
-    }}
+    }
 
-    h1, h2, h3, h4, .chroma-wordmark {{
-        font-family: 'Noto Serif JP', serif;
-        color: var(--ink);
-    }}
+    [data-testid="stSidebar"] { display: none !important; }
+    [data-testid="collapsedControl"] { display: none !important; }
+    header[data-testid="stHeader"] { background: transparent; }
 
-    div[data-testid='stHorizontalBlock']:first-of-type {{
-        position: sticky;
-        top: 0;
-        z-index: 100;
-        background: var(--bg);
-        border-bottom: 1px solid var(--lavender);
-        padding: 0.6rem 0.2rem 0.8rem;
-        margin-bottom: 1rem;
-    }}
+    h1, h2, h3, h4 {
+        font-family: 'Space Grotesk', sans-serif;
+        letter-spacing: -0.02em;
+    }
 
-    .chroma-wordmark {{
+    .brand {
         display: flex;
         align-items: center;
-        gap: 0.6rem;
-        font-size: 1.7rem;
-        font-weight: 700;
-    }}
+        gap: 0.7rem;
+        font-size: 1.5rem;
+        font-weight: 800;
+        font-family: 'Space Grotesk', sans-serif;
+        background: linear-gradient(90deg, var(--brand-c), var(--brand-a), var(--brand-b));
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
 
-    .chroma-tagline {{
-        color: var(--charcoal);
-        opacity: 0.8;
+    .header-wrap {
+        background: var(--glass);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid var(--glass-border);
+        border-radius: 16px;
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+        padding: 0.75rem 1.1rem;
+    }
+
+    /* Sticky header anchored via marker element */
+    div[data-testid="stVerticalBlock"] div:has(div.sticky-marker) {
+        position: sticky;
+        top: 0.8rem;
+        z-index: 999;
+    }
+
+    .sticky-marker {
+        border-bottom: 0;
+        margin-bottom: 0;
+        height: 0.01px;
+    }
+
+    .caption-soft {
+        color: var(--text-soft);
         font-size: 0.95rem;
-        margin-top: 0.2rem;
-    }}
+    }
 
-    section[data-testid='stSidebar'] {{
-        background: #ffffff;
-        border-right: 1px solid var(--lavender);
-    }}
+    .panel-card {
+        background: var(--surface);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(16px);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--radius);
+        padding: 1.5rem;
+        box-shadow: 0 10px 28px rgba(30, 41, 59, 0.08);
+        margin-bottom: 1.5rem;
+    }
 
-    section[data-testid='stSidebar'] h2, section[data-testid='stSidebar'] h3 {{
-        color: var(--ink);
-    }}
-
-    div[data-testid='stFileUploaderDropzone'] {{
-        border: 1px dashed var(--lavender);
-        background: #ffffff;
-        background-image: url('{brush_svg}');
-        background-repeat: no-repeat;
-        background-position: 12px 10px;
-        background-size: 16px 16px;
-    }}
-
-    div[data-testid='stFileUploaderDropzone'] > div {{
-        padding: 0.6rem;
-    }}
-
-    .panel-title {{
+    .panel-title {
+        font-family: 'Space Grotesk', sans-serif;
         font-size: 1.1rem;
-        font-weight: 600;
-        margin-bottom: 0.5rem;
-        color: var(--ink);
-    }}
-
-    .muted {{
-        color: #6b6b72;
-        font-size: 0.9rem;
-    }}
-
-    .pill-row {{
-        display: flex;
-        gap: 0.5rem;
-        flex-wrap: wrap;
-        margin-top: 0.4rem;
-    }}
-
-    .pill {{
-        background: var(--lavender);
-        color: var(--ink);
-        padding: 0.25rem 0.6rem;
-        border-radius: 999px;
-        font-size: 0.8rem;
-    }}
-
-    .palette-title {{
-        font-size: 0.9rem;
-        font-weight: 600;
-        margin-top: 0.6rem;
-        color: var(--ink);
-    }}
-
-    .palette-grid {{
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 0.6rem;
-        margin-top: 0.5rem;
-    }}
-
-    .palette-item {{
-        background: #ffffff;
-        border: 1px solid var(--lavender);
-        border-radius: 10px;
-        padding: 0.4rem;
-    }}
-
-    .palette-swatch {{
-        height: 42px;
-        border-radius: 8px;
-        border: 1px solid #e8e4f0;
-    }}
-
-    .palette-label {{
-        font-size: 0.7rem;
-        color: #6b6b72;
-        margin-top: 0.3rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-    }}
-
-    .palette-code {{
-        font-size: 0.82rem;
-        color: var(--ink);
-    }}
-
-    .callout {{
-        background: #ffffff;
-        border: 1px solid var(--lavender);
-        border-left: 4px solid var(--sakura);
-        padding: 0.8rem 1rem;
-        border-radius: 10px;
         margin-bottom: 1rem;
-    }}
+    }
 
-    .masonry {{
-        column-count: 3;
-        column-gap: 1rem;
-    }}
+    div[data-testid='stFileUploaderDropzone'] {
+        border: 2px dashed rgba(139, 92, 246, 0.45);
+        background: rgba(255, 255, 255, 0.55);
+        border-radius: 16px;
+        transition: all 0.25s ease;
+        padding: 2.2rem 1rem;
+        backdrop-filter: blur(10px);
+    }
+    div[data-testid='stFileUploaderDropzone']:hover {
+        border-color: var(--brand-c);
+        background: rgba(255, 255, 255, 0.78);
+    }
 
-    .gallery-card {{
-        background: #ffffff;
-        border: 1px solid var(--lavender);
-        border-radius: 12px;
-        padding: 0.6rem;
-        margin-bottom: 1rem;
-        display: inline-block;
-        width: 100%;
-    }}
-
-    .gallery-card img {{
-        width: 100%;
-        border-radius: 8px;
-    }}
-
-    .gallery-meta {{
-        font-size: 0.8rem;
-        color: #6b6b72;
-        margin-top: 0.4rem;
-    }}
-
-    div.stButton > button[kind='primary'] {{
-        background: var(--sakura);
-        color: #2b2b2b;
+    div.stButton > button[kind='primary'] {
+        background: linear-gradient(135deg, var(--brand-c), var(--brand-a), var(--brand-b));
+        color: white;
         border: none;
-        border-radius: 12px;
-        padding: 0.8rem 1.2rem;
-        font-size: 1.1rem;
+        border-radius: 14px;
+        padding: 0.72rem 1.2rem;
+        font-weight: 700;
+        box-shadow: 0 8px 20px rgba(139, 92, 246, 0.32);
+    }
+    div.stButton > button[kind='primary']:hover {
+        transform: translateY(-1px);
+        color: white;
+    }
+
+    .pill-row { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.8rem; }
+    .pill {
+        background: rgba(255, 255, 255, 0.80);
+        color: #4c1d95;
+        padding: 0.4rem 0.9rem;
+        border-radius: 999px;
+        font-size: 0.82rem;
         font-weight: 600;
-    }}
+        border: 1px solid var(--glass-border);
+    }
 
-    div.stButton > button[kind='primary']:hover {{
-        background: #f2aebb;
-        color: #1a1a1a;
-    }}
+    .masonry { column-count: 3; column-gap: 1.5rem; }
+    .gallery-card {
+        background: var(--surface);
+        backdrop-filter: blur(12px);
+        border: 1px solid var(--glass-border);
+        border-radius: var(--radius);
+        padding: 1rem;
+        margin-bottom: 1.5rem;
+        width: 100%;
+        box-shadow: 0 10px 22px rgba(30, 41, 59, 0.08);
+        display: inline-block;
+    }
+    .gallery-card img { border-radius: 12px; width: 100%; }
+    .gallery-meta {
+        font-size: 0.83rem;
+        color: var(--text-soft);
+        margin-top: 0.65rem;
+        text-align: center;
+    }
 
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label {{
-        padding-left: 2rem;
-        position: relative;
-    }}
-
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label::before {{
-        content: '';
-        position: absolute;
-        left: 0.3rem;
-        top: 0.3rem;
-        width: 1rem;
-        height: 1rem;
-        background-size: contain;
-        background-repeat: no-repeat;
-    }}
-
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label:nth-of-type(1)::before {{
-        background-image: url('{brush_svg}');
-    }}
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label:nth-of-type(2)::before {{
-        background-image: url('{gallery_svg}');
-    }}
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label:nth-of-type(3)::before {{
-        background-image: url('{access_svg}');
-    }}
-    section[data-testid='stSidebar'] div[role='radiogroup'][aria-label='Navigation'] > label:nth-of-type(4)::before {{
-        background-image: url('{guide_svg}');
-    }}
-
-    @media (max-width: 1100px) {{
-        .masonry {{
-            column-count: 2;
-        }}
-    }}
-
-    @media (max-width: 720px) {{
-        .masonry {{
-            column-count: 1;
-        }}
-    }}
+    @media (max-width: 1100px) { .masonry { column-count: 2; } }
+    @media (max-width: 720px) { .masonry { column-count: 1; } }
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
-
-
-def clear_workspace() -> None:
-    keys = [
-        "sketch_file",
-        "reference_file",
-        "preprocess_applied",
-        "preprocessed_image",
-        "output_image",
-        "output_bytes",
-        "output_meta",
-        "sketch_hash",
-        "ref_hash",
-    ]
-    for key in keys:
-        st.session_state[key] = None
-    st.session_state["preprocess_applied"] = False
-
 
 def get_uploaded_image(uploaded_file) -> tuple[Image.Image | None, bytes | None]:
     if uploaded_file is None:
@@ -413,34 +247,6 @@ def tensor_to_pil(t: torch.Tensor) -> Image.Image:
     arr = (arr * 0.5 + 0.5).permute(1, 2, 0).numpy()
     arr = (arr * 255.0).astype(np.uint8)
     return Image.fromarray(arr)
-
-
-def build_palette_hint(colors: list[str], size: int = MODEL_INPUT_SIZE) -> Image.Image:
-    img = Image.new("RGB", (size, size))
-    cols = 3
-    rows = 2
-    block_w = size // cols
-    block_h = size // rows
-    for idx, hex_color in enumerate(colors[:6]):
-        rgb = ImageColor.getrgb(hex_color)
-        x = (idx % cols) * block_w
-        y = (idx // cols) * block_h
-        block = Image.new("RGB", (block_w, block_h), rgb)
-        img.paste(block, (x, y))
-    return img
-
-
-def palette_grid_html(title: str, items: list[tuple[str, str]]) -> str:
-    cards = ""
-    for label, color in items:
-        cards += (
-            "<div class='palette-item'>"
-            f"<div class='palette-swatch' style='background:{color};'></div>"
-            f"<div class='palette-label'>{label}</div>"
-            f"<div class='palette-code'>{color.upper()}</div>"
-            "</div>"
-        )
-    return f"<div class='palette-title'>{title}</div><div class='palette-grid'>{cards}</div>"
 
 
 def resize_for_model(img: Image.Image, size: int = MODEL_INPUT_SIZE) -> Image.Image:
@@ -549,10 +355,9 @@ def build_gallery_zip(entries: list[dict]) -> bytes:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for idx, entry in enumerate(entries, start=1):
             stamp = entry["time"].replace(":", "-")
-            name = f"chromalines_{idx:03d}_{entry['mode'].lower()}_{stamp}.png"
+            name = f"chromalines_{idx:03d}_{stamp}.png"
             zf.writestr(name, entry["image"])
     return buf.getvalue()
-
 
 def apply_color_matrix(img: Image.Image, matrix: np.ndarray) -> Image.Image:
     arr = np.array(img).astype(np.float32) / 255.0
@@ -758,9 +563,17 @@ def load_model(weights_path: Path) -> tuple[UNetGenerator | None, dict]:
     if not weights_path.exists():
         return None, {"missing": ["weights"], "unexpected": []}
     model = UNetGenerator()
-    state = torch.load(str(weights_path), map_location="cpu")
-    if isinstance(state, dict) and "state_dict" in state:
-        state = state["state_dict"]
+    try:
+        state = torch.load(str(weights_path), map_location="cpu", weights_only=False)
+    except TypeError:
+        state = torch.load(str(weights_path), map_location="cpu")
+        
+    if isinstance(state, dict):
+        if "state_dict" in state:
+            state = state["state_dict"]
+        elif "G" in state:
+            state = state["G"]
+            
     if isinstance(state, dict):
         cleaned = {k.replace("module.", ""): v for k, v in state.items()}
         info = model.load_state_dict(cleaned, strict=False)
@@ -768,111 +581,26 @@ def load_model(weights_path: Path) -> tuple[UNetGenerator | None, dict]:
         return model, {"missing": info.missing_keys, "unexpected": info.unexpected_keys}
     return model, {"missing": ["state_dict"], "unexpected": []}
 
-
 def run_inference(
     model: UNetGenerator,
     sketch: Image.Image,
-    hint: Image.Image | None,
-    strength: float,
 ) -> Image.Image:
     sketch_resized = resize_for_model(sketch)
     sketch_t = pil_to_tensor(sketch_resized)
-    hint_t = torch.zeros_like(sketch_t)
-    if hint is not None:
-        hint_resized = resize_for_model(hint)
-        hint_t = pil_to_tensor(hint_resized)
     zeros = torch.zeros_like(sketch_t)
     input_nohint = torch.cat([sketch_t, zeros], dim=0).unsqueeze(0)
-    input_hint = torch.cat([sketch_t, hint_t], dim=0).unsqueeze(0)
 
     with torch.no_grad():
-        out_nohint = model(input_nohint)
-        if hint is not None and strength > 0:
-            out_hint = model(input_hint)
-            out = out_nohint * (1 - strength) + out_hint * strength
-        else:
-            out = out_nohint
+        out = model(input_nohint)
     return tensor_to_pil(out)
 
-
 def render_header() -> None:
-    brush_svg = (
-        "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 16 16' "
-        "fill='none' stroke='#1a1a1a' stroke-width='1.4' stroke-linecap='round' "
-        "stroke-linejoin='round'><path d='M2 12 L9 3 L14 8'/><path d='M3 13 L7 13'/></svg>"
-    )
-    col_left, col_right = st.columns([0.7, 0.3])
-    with col_left:
-        st.markdown(
-            f"<div class='chroma-wordmark'>{brush_svg}<span>{APP_NAME}</span></div>",
-            unsafe_allow_html=True,
-        )
-        st.markdown(f"<div class='chroma-tagline'>{TAGLINE}</div>", unsafe_allow_html=True)
-    with col_right:
-        label = "Hint Mode: ON" if st.session_state["hint_mode"] else "Hint Mode: OFF"
-        st.toggle(label, key="hint_mode")
-
-
-def render_sidebar() -> dict:
-    if not st.session_state["hint_mode"]:
-        st.session_state["processing_mode"] = "Auto"
-
-    st.sidebar.markdown("### Navigation")
-    page = st.sidebar.radio(
-        "Navigation",
-        ["Studio", "Gallery", "Accessibility Mode", "Guide"],
-        key="page",
-    )
-
-    st.sidebar.markdown("---")
-    st.sidebar.markdown("### Drop your sketch here")
-    st.sidebar.file_uploader(
-        "Drop your sketch here",
-        type=["png", "jpg", "jpeg"],
-        key="sketch_file",
-        label_visibility="collapsed",
-    )
-
-    st.sidebar.markdown("### Processing mode")
-    mode_label = st.sidebar.radio(
-        "Processing mode",
-        [
-            "Auto (no hint, AI decides colours)",
-            "Guided (upload a colour reference)",
-        ],
-        index=0 if st.session_state["processing_mode"] == "Auto" else 1,
-        key="processing_mode_label",
-        label_visibility="collapsed",
-    )
-    st.session_state["processing_mode"] = "Auto" if mode_label.startswith("Auto") else "Guided"
-
-    st.sidebar.markdown("### Colourisation Strength")
-    st.session_state["strength"] = st.sidebar.slider(
-        "Colourisation Strength",
-        0,
-        100,
-        st.session_state["strength"],
-        label_visibility="collapsed",
-    )
-
-    st.sidebar.markdown("### Output size")
-    st.session_state["output_size"] = st.sidebar.selectbox(
-        "Output size",
-        [256, 512, 1024],
-        index=[256, 512, 1024].index(st.session_state["output_size"]),
-        label_visibility="collapsed",
-    )
-
-    if st.sidebar.button("Clear Canvas"):
-        clear_workspace()
-
-    return {
-        "page": page,
-        "mode": st.session_state["processing_mode"],
-        "strength": st.session_state["strength"],
-        "output_size": st.session_state["output_size"],
-    }
-
+    with st.container():
+        st.markdown("<div class='sticky-marker'></div>", unsafe_allow_html=True)
+        st.markdown("<div class='header-wrap' style='text-align: center; padding: 2rem 1rem;'>", unsafe_allow_html=True)
+        st.markdown(f"<div class='brand' style='justify-content: center; font-size: 2.5rem;'>✨ {APP_NAME}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='caption-soft' style='font-size: 1.1rem; margin-top: 0.5rem;'>{TAGLINE}</div>", unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
 
 def render_metrics(meta: dict | None) -> None:
     if not meta:
@@ -887,164 +615,118 @@ def render_metrics(meta: dict | None) -> None:
     st.markdown(html, unsafe_allow_html=True)
 
 
-def render_studio(model: UNetGenerator | None, settings: dict) -> None:
-    sketch_file = st.session_state.get("sketch_file")
-    sketch_img, sketch_bytes = get_uploaded_image(sketch_file)
-    update_image_state(sketch_bytes)
-
-    if st.session_state["preprocess_applied"] and st.session_state["preprocessed_image"]:
-        display_sketch = st.session_state["preprocessed_image"]
-    else:
-        display_sketch = sketch_img
-
-    col1, col2, col3 = st.columns([1, 1, 1], gap="large")
+def render_studio(model: UNetGenerator | None) -> None:
+    col1, col2 = st.columns([1, 1], gap="large")
 
     with col1:
-        st.markdown("<div class='panel-title'>Upload</div>", unsafe_allow_html=True)
-        if display_sketch is not None:
-            st.image(display_sketch, use_column_width=True)
+        st.markdown("<div class='panel-card'>", unsafe_allow_html=True)
+        st.markdown("<div class='panel-title'>Upload and Enhance</div>", unsafe_allow_html=True)
+        sketch_file = st.file_uploader(
+            "Drop sketch",
+            type=["png", "jpg", "jpeg"],
+            key="sketch_file",
+            label_visibility="collapsed",
+        )
+        sketch_img, sketch_bytes = get_uploaded_image(sketch_file)
+        update_image_state(sketch_bytes)
+
+        display_img = (
+            st.session_state["preprocessed_image"]
+            if st.session_state["preprocess_applied"] and st.session_state["preprocessed_image"]
+            else sketch_img
+        )
+
+        if display_img is None:
+            st.info("Upload a clean line-art sketch to start.")
         else:
-            st.info("Upload a line-art sketch to begin.")
-
-        if sketch_bytes:
-            size_kb = len(sketch_bytes) / 1024
-            st.caption(f"Dimensions: {sketch_img.width} x {sketch_img.height}")
-            st.caption(f"File size: {size_kb:.1f} KB")
-
-        if sketch_img is not None:
-            if st.button("Preprocess"):
+            st.image(display_img, use_container_width=True)
+            file_kb = len(sketch_bytes) / 1024 if sketch_bytes else 0
+            st.caption(
+                f"{sketch_img.width}x{sketch_img.height}px | {file_kb:.1f} KB"
+            )
+            if st.button("Enhance line-art", use_container_width=True):
                 st.session_state["preprocessed_image"] = preprocess_sketch(sketch_img)
                 st.session_state["preprocess_applied"] = True
+                st.rerun()
 
-            if st.session_state["preprocess_applied"] and st.session_state["preprocessed_image"]:
-                if st.toggle("Before/after view"):
-                    render_image_slider(sketch_img, st.session_state["preprocessed_image"], 320)
+            if st.session_state["preprocess_applied"] and st.toggle("Preview original vs enhanced"):
+                render_image_slider(sketch_img, st.session_state["preprocessed_image"], 300)
+
+            st.session_state["output_size"] = st.selectbox(
+                "Output size",
+                [256, 512, 1024],
+                index=[256, 512, 1024].index(st.session_state.get("output_size", 512)),
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
 
     with col2:
-        st.markdown("<div class='panel-title'>Hint</div>", unsafe_allow_html=True)
-        hint_img = None
-        hint_visible = settings["mode"] == "Guided" and st.session_state["hint_mode"]
-        if hint_visible:
-            with st.expander("Hint panel", expanded=True):
-                tab_palette, tab_reference = st.tabs(["Colour Palette", "Reference Image"])
-                with tab_palette:
-                    left, right = st.columns([0.65, 0.35])
-                    with left:
-                        st.caption("Pick six colors to guide the model output.")
-                    with right:
-                        if st.button("Apply ChromaLines palette"):
-                            for idx, color in enumerate(CHROMA_HINT_COLORS):
-                                st.session_state[f"palette_{idx}"] = color
-
-                    colors = []
-                    row1 = st.columns(3)
-                    row2 = st.columns(3)
-                    for idx, col in enumerate(row1 + row2):
-                        default = DEFAULT_HINT_COLORS[idx]
-                        value = st.session_state.get(f"palette_{idx}", default)
-                        colors.append(
-                            col.color_picker(
-                                f"Color {idx + 1}",
-                                value,
-                                key=f"palette_{idx}",
-                            )
-                        )
-                    hint_img = build_palette_hint(colors)
-                    st.image(hint_img, caption="Palette hint", use_column_width=True)
-                    preview_items = [(f"Color {i + 1}", c) for i, c in enumerate(colors)]
-                    st.markdown(palette_grid_html("Palette preview", preview_items), unsafe_allow_html=True)
-                    st.markdown(palette_grid_html("ChromaLines palette", CHROMA_PALETTE), unsafe_allow_html=True)
-                with tab_reference:
-                    st.file_uploader(
-                        "Upload a reference image",
-                        type=["png", "jpg", "jpeg"],
-                        key="reference_file",
+        st.markdown("<div class='panel-card'>", unsafe_allow_html=True)
+        st.markdown("<div class='panel-title'>Generate Color</div>", unsafe_allow_html=True)
+        if st.button("Colorize now", type="primary", use_container_width=True):
+            sketch_img, _ = get_uploaded_image(st.session_state.get("sketch_file"))
+            if sketch_img is None:
+                st.warning("Upload a sketch first.")
+            elif model is None:
+                st.error("Model weights missing. Place `ep26.pth` next to `app.py`.")
+            else:
+                with st.spinner("Running model..."):
+                    base = (
+                        st.session_state["preprocessed_image"]
+                        if st.session_state["preprocess_applied"]
+                        else sketch_img
                     )
-                    ref_img, ref_bytes = get_uploaded_image(st.session_state.get("reference_file"))
-                    if ref_img is not None:
-                        hint_img = ref_img
-                        st.image(ref_img, caption="Reference hint", use_column_width=True)
-        else:
-            st.markdown(
-                "<div class='muted'>Hint panel is hidden. Enable Hint Mode and select Guided.</div>",
-                unsafe_allow_html=True,
-            )
-
-    with col3:
-        st.markdown("<div class='panel-title'>Output</div>", unsafe_allow_html=True)
+                    output = run_inference(model, base)
+                    if st.session_state["output_size"] != MODEL_INPUT_SIZE:
+                        output = output.resize(
+                            (st.session_state["output_size"], st.session_state["output_size"]),
+                            Image.BICUBIC,
+                        )
+                    ref_for_metrics = resize_for_model(base)
+                    st.session_state["output_image"] = output
+                    st.session_state["output_meta"] = {
+                        "ssim": compute_ssim(ref_for_metrics, resize_for_model(output)),
+                        "psnr": compute_psnr(ref_for_metrics, resize_for_model(output)),
+                        "richness": compute_color_richness(output),
+                    }
+                    st.session_state["output_bytes"] = prepare_download(output, False)
+        
         output_img = st.session_state.get("output_image")
         if output_img is not None:
-            st.image(output_img, use_column_width=True)
+            st.markdown("<div class='panel-title' style='margin-top: 1.5rem;'>Result</div>", unsafe_allow_html=True)
+            st.image(output_img, use_container_width=True)
 
-            transparent = st.checkbox("Transparent background")
-            download_bytes = prepare_download(output_img, transparent)
-            st.download_button(
-                "Download PNG",
-                data=download_bytes,
-                file_name="chromalines_output.png",
-                mime="image/png",
-            )
-
-            if st.button("Save to Gallery"):
-                stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                entry = {
-                    "image": prepare_download(output_img, False),
-                    "mode": settings["mode"],
-                    "time": stamp,
-                }
-                st.session_state["gallery"].append(entry)
-
-            if st.toggle("Compare with original") and sketch_img is not None:
-                render_image_slider(sketch_img, output_img, 320)
-
-            render_metrics(st.session_state.get("output_meta"))
-        else:
-            st.info("Run the model to see a colourised result.")
-
-    if st.button("Colourise", type="primary", use_container_width=True):
-        if sketch_img is None:
-            st.warning("Upload a sketch first.")
-        elif model is None:
-            st.error("Model weights not found. Place ep26.pth next to app.py.")
-        else:
-            with st.spinner("Mixing pigments..."):
-                base = st.session_state["preprocessed_image"] if st.session_state["preprocess_applied"] else sketch_img
-                use_hint = settings["mode"] == "Guided" and st.session_state["hint_mode"]
-                strength = float(settings["strength"]) / 100.0
-                output = run_inference(model, base, hint_img if use_hint else None, strength)
-                if settings["output_size"] != MODEL_INPUT_SIZE:
-                    output = output.resize((settings["output_size"], settings["output_size"]), Image.BICUBIC)
-
-                ref_for_metrics = resize_for_model(base)
-                metrics = {
-                    "ssim": compute_ssim(ref_for_metrics, resize_for_model(output)),
-                    "psnr": compute_psnr(ref_for_metrics, resize_for_model(output)),
-                    "richness": compute_color_richness(output),
-                }
-
-                st.session_state["output_image"] = output
-                st.session_state["output_meta"] = metrics
-                st.session_state["output_bytes"] = prepare_download(output, False)
-                st.session_state["history"].append(
-                    {
-                        "mode": settings["mode"],
-                        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "strength": settings["strength"],
-                        "size": settings["output_size"],
-                    }
+            left, right = st.columns(2)
+            with left:
+                transparent = st.checkbox("Transparent background")
+                st.download_button(
+                    "Download PNG",
+                    data=prepare_download(output_img, transparent),
+                    file_name="chromalines_output.png",
+                    mime="image/png",
+                    use_container_width=True,
                 )
+            with right:
+                if st.button("Save to gallery", use_container_width=True):
+                    st.session_state["gallery"].append(
+                        {
+                            "image": prepare_download(output_img, False),
+                            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        }
+                    )
+                    st.success("Saved in gallery.")
 
+            sketch_img, _ = get_uploaded_image(st.session_state.get("sketch_file"))
+            if sketch_img is not None and st.toggle("Compare sketch vs result"):
+                render_image_slider(sketch_img, output_img, 320)
+            render_metrics(st.session_state.get("output_meta"))
+        
+        st.markdown("</div>", unsafe_allow_html=True)
 
 def render_gallery() -> None:
-    st.markdown("## Gallery")
     entries = st.session_state.get("gallery", [])
     if not entries:
         st.info("No images saved yet. Generate a colourisation and save it to the gallery.")
         return
-
-    filter_mode = st.radio("Filter", ["All", "Auto", "Guided"], horizontal=True)
-    if filter_mode != "All":
-        entries = [e for e in entries if e["mode"] == filter_mode]
 
     cards = "<div class='masonry'>"
     for entry in entries:
@@ -1052,7 +734,7 @@ def render_gallery() -> None:
         cards += (
             "<div class='gallery-card'>"
             f"<img src='data:image/png;base64,{b64}'/>"
-            f"<div class='gallery-meta'>{entry['mode']} | {entry['time']}</div>"
+            f"<div class='gallery-meta'>{entry['time']}</div>"
             "</div>"
         )
     cards += "</div>"
@@ -1066,81 +748,83 @@ def render_gallery() -> None:
         mime="application/zip",
     )
 
-
 def render_accessibility(model: UNetGenerator | None) -> None:
     st.markdown(
-        "<div class='callout'>This tool was designed to make anime art creation accessible "
-        "to every artist, regardless of how you see colour.</div>",
+        "<div class='caption-soft'>Color-vision-friendly remapping with simulation previews.</div>",
         unsafe_allow_html=True,
     )
 
-    st.markdown("### Upload")
-    st.file_uploader(
-        "Upload your sketch or artwork",
-        type=["png", "jpg", "jpeg"],
-        key="accessibility_file",
-    )
-    access_img, _ = get_uploaded_image(st.session_state.get("accessibility_file"))
+    tab_tools, tab_compare = st.tabs(["Tools", "Compare"])
 
-    st.markdown("### Safe palette presets")
-    preset = st.radio(
-        "Select a preset",
-        [
-            "Deuteranopia Safe",
-            "Protanopia Safe",
-            "Tritanopia Safe",
-        ],
-        horizontal=True,
-        key="accessibility_preset",
-    )
+    with tab_tools:
+        st.markdown("### Upload")
+        st.file_uploader(
+            "Upload your sketch or artwork",
+            type=["png", "jpg", "jpeg"],
+            key="accessibility_file",
+        )
+        access_img, _ = get_uploaded_image(st.session_state.get("accessibility_file"))
 
-    preset_map = {
-        "Deuteranopia Safe": "deuteranopia",
-        "Protanopia Safe": "protanopia",
-        "Tritanopia Safe": "tritanopia",
-    }
-    deficiency = preset_map[preset]
+        st.markdown("### Safe palette presets")
+        preset = st.radio(
+            "Select a preset",
+            [
+                "Deuteranopia Safe",
+                "Protanopia Safe",
+                "Tritanopia Safe",
+            ],
+            horizontal=True,
+            key="accessibility_preset",
+        )
 
-    badge_map = {
-        "deuteranopia": ["Avoids green", "Balanced reds"],
-        "protanopia": ["Avoids red", "Cooler mids"],
-        "tritanopia": ["Avoids blue", "Warmer mids"],
-    }
-    badges = "".join([f"<div class='pill'>{b}</div>" for b in badge_map[deficiency]])
-    st.markdown(f"<div class='pill-row'>{badges}</div>", unsafe_allow_html=True)
+        preset_map = {
+            "Deuteranopia Safe": "deuteranopia",
+            "Protanopia Safe": "protanopia",
+            "Tritanopia Safe": "tritanopia",
+        }
+        deficiency = preset_map[preset]
 
-    if access_img is not None:
-        st.image(access_img, caption="Original upload", use_column_width=True)
+        badge_map = {
+            "deuteranopia": ["Avoids green clashes", "Balanced reds"],
+            "protanopia": ["Red-safe mapping", "Cooler contrast"],
+            "tritanopia": ["Blue-safe mapping", "Warmer contrast"],
+        }
+        badges = "".join([f"<div class='pill'>{b}</div>" for b in badge_map[deficiency]])
+        st.markdown(f"<div class='pill-row'>{badges}</div>", unsafe_allow_html=True)
 
-    simulate = st.toggle("Simulate vision", key="simulate_vision")
-    if simulate and access_img is not None:
-        simulated = simulate_deficiency(access_img, deficiency)
-        st.image(simulated, caption="Simulated view", use_column_width=True)
+        if access_img is not None:
+            st.image(access_img, caption="Uploaded image", use_container_width=True)
+            if st.toggle("Simulate deficiency view"):
+                simulated = simulate_deficiency(access_img, deficiency)
+                st.image(simulated, caption="Simulated view", use_container_width=True)
 
-    if st.button("Colourise for Accessibility", type="primary", use_container_width=True):
-        if access_img is None:
-            st.warning("Upload an image first.")
-        elif model is None:
-            st.error("Model weights not found. Place ep26.pth next to app.py.")
-        else:
-            with st.spinner("Mixing pigments..."):
-                output = run_inference(model, access_img, None, 0.0)
-                remapped = remap_for_deficiency(output, deficiency)
-                st.session_state["access_output"] = output
-                st.session_state["access_output_remap"] = remapped
+        if st.button("Colorize for accessibility", type="primary", use_container_width=True):
+            if access_img is None:
+                st.warning("Upload an image first.")
+            elif model is None:
+                st.error("Model weights missing. Place `ep26.pth` next to `app.py`.")
+            else:
+                with st.spinner("Generating..."):
+                    output = run_inference(model, access_img)
+                    remapped = remap_for_deficiency(output, deficiency)
+                    st.session_state["access_output"] = output
+                    st.session_state["access_output_remap"] = remapped
 
-    if st.session_state.get("access_output") is not None:
+    with tab_compare:
+        if st.session_state.get("access_output") is None:
+            st.info("Generate an accessibility output from the Tools tab.")
+            return
         left, right = st.columns(2)
         with left:
-            st.image(st.session_state["access_output"], caption="Standard output", use_column_width=True)
+            st.image(st.session_state["access_output"], caption="Standard output", use_container_width=True)
         with right:
             st.image(
                 st.session_state["access_output_remap"],
                 caption="Accessibility remap",
-                use_column_width=True,
+                use_container_width=True,
             )
 
-        if st.toggle("Compare outputs"):
+        if st.toggle("Compare both outputs"):
             render_image_slider(
                 st.session_state["access_output"],
                 st.session_state["access_output_remap"],
@@ -1149,63 +833,53 @@ def render_accessibility(model: UNetGenerator | None) -> None:
 
 
 def render_guide() -> None:
-    st.markdown("## Guide")
+    st.markdown(
+        "Production notes for deployment and usage.",
+    )
+    tab_usage, tab_deploy = st.tabs(["How to Use", "Deploy"])
 
-    with st.expander("Preparing your sketch", expanded=True):
-        st.write(
-            "- Use clean, confident line weight and avoid noisy backgrounds.\n"
-            "- Push contrast so the line-art reads clearly on a light canvas.\n"
-            "- PNG works best. JPG is acceptable if the lines are crisp.\n"
-            "- The model responds best to tidy lines over rough pencil textures."
+    with tab_usage:
+        with st.expander("Preparing sketches", expanded=True):
+            st.write(
+                "- Use clean, high-contrast line-art.\n"
+                "- Keep the background plain (white/transparent preferred).\n"
+                "- PNG gives the most stable results.\n"
+                "- Use `Enhance line-art` for rough sketches before generating."
+            )
+        with st.expander("Model behavior"):
+            st.write(
+                "The app uses a Pix2Pix-style generator trained for sketch-to-color mapping. "
+                "Inference uses sketch-only input (hint channels are set to zeros)."
+            )
+
+    with tab_deploy:
+        st.code(
+            "pip install -r requirements.txt\n"
+            "streamlit run app.py",
+            language="bash",
+        )
+        st.info(
+            "For production: keep `ep26.pth` alongside `app.py`, run behind a process manager "
+            "or container, and set Streamlit sharing/auth configuration as required by your host."
         )
 
-    with st.expander("Using colour hints effectively"):
-        st.write(
-            "Hint dropout taught the model to handle missing hints. When you provide a palette or reference, "
-            "it nudges the model toward your intended color story without overriding structure."
-        )
-        diagram = (
-            "<div style='display:flex;gap:12px;align-items:center;'>"
-            "<div style='padding:8px 12px;border:1px solid #e8e4f0;border-radius:8px;'>Sketch</div>"
-            "<div style='font-size:18px;'>+</div>"
-            "<div style='padding:8px 12px;border:1px solid #e8e4f0;border-radius:8px;'>Hint (optional)</div>"
-            "<div style='font-size:18px;'>-></div>"
-            "<div style='padding:8px 12px;border:1px solid #e8e4f0;border-radius:8px;'>Pix2Pix</div>"
-            "<div style='font-size:18px;'>=</div>"
-            "<div style='padding:8px 12px;border:1px solid #f7c5d0;border-radius:8px;'>Colourised art</div>"
-            "</div>"
-        )
-        st.markdown(diagram, unsafe_allow_html=True)
-
-    with st.expander("Common results and how to improve them"):
-        st.write(
-            "- If output is flat, increase Colourisation Strength or provide a richer palette.\n"
-            "- If colors drift, use a closer reference image.\n"
-            "- If line detail vanishes, skip preprocess and keep the sketch darker.\n"
-            "- For softer gradients, use a reference image with the tone you want."
-        )
-        st.markdown(
-            "<div class='muted'>Add your own good vs bad examples here if you want to showcase results.</div>",
-            unsafe_allow_html=True,
-        )
-
-
+st.set_page_config(page_title=APP_NAME, page_icon="🎨", layout="wide")
 init_state()
 apply_theme()
 render_header()
-settings = render_sidebar()
 
 model, load_info = load_model(MODEL_PATH)
 if load_info.get("missing"):
     if load_info["missing"] != ["weights"]:
         st.warning("Model loaded with missing keys. Output quality may be affected.")
 
-page = settings["page"]
-if page == "Studio":
-    render_studio(model, settings)
-elif page == "Gallery":
+tab_studio, tab_gallery, tab_access, tab_guide = st.tabs(["Studio", "Gallery", "Accessibility", "Guide"])
+
+with tab_studio:
+    render_studio(model)
+with tab_gallery:
     render_gallery()
-elif page == "Accessibility Mode":
+with tab_access:
     render_accessibility(model)
-else:
+with tab_guide:
     render_guide()
